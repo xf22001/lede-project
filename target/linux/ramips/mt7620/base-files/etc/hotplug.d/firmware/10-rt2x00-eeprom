@@ -41,6 +41,9 @@ case "$FIRMWARE" in
 		caldata_extract "factory" 0x0 0x200
 		caldata_patch_data "${wifi_mac//:/}" 0x4
 		;;
+	xiaomi,miwifi-r3)
+		caldata_extract "factory" 0x0 0x200
+		;;
 	*)
 		caldata_die "Please define mtd-eeprom in $board DTS file!"
 		;;
