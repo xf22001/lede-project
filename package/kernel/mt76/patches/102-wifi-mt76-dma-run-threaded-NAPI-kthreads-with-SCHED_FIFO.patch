@@ -1,0 +1,52 @@
+From 65d0f1da4b5ef200e03725636ecc822817a8c332 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 20 Oct 2026 21:26:49 +0300
+Subject: [PATCH] wifi: mt76: dma: run threaded NAPI kthreads with SCHED_FIFO
+ low priority
+
+mt76 enables threaded NAPI for the dma rx queues, but the napi kthreads
+stay SCHED_OTHER, unlike the usb and sdio rx/status workers and the tx
+worker, which already use sched_set_fifo_low().
+
+On MT7621 (MIPS 1004Kc, 2 cores / 4 threads, PREEMPT_NONE, HZ=100) with
+MT7612E (mt76x2e) as a 5 GHz client receiving ~200 Mbit/s while
+userspace keeps the CPUs busy, the napi kthread is regularly delayed by
+10-30 ms or more and the 256-entry rx ring fills up completely
+(instrumented: ~500 full-ring events in 5 minutes). Occasionally the
+chip's rx DMA does not resume after such an event: WPDMA_GLO_CFG reports
+rx and tx DMA busy, RXQ_STA shows the PBF rx queue at RX_MAX_PCNT, the
+host ring has free buffers, beacons are lost, then tx DMA stops (dma_idx
+stuck with frames queued), the tx hang watchdog fires, followed by
+"MCU message ... timed out" and a second restart. A series of these
+sometimes hangs the whole system.
+
+With the napi kthreads at SCHED_FIFO 1 the ring overflowed once in 5
+minutes, no watchdog resets occurred in repeated 5 minute runs and rx
+throughput in the same setup went from ~210 to ~280 Mbit/s. A larger rx
+ring (1024 entries) did not help: it still overflowed and resets were
+more frequent.
+
+Set the napi kthread priority right after netif_napi_add(), as done for
+the other workers.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ dma.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/dma.c b/dma.c
+index a67880a92..8e66fad7b 100644
+--- a/dma.c
++++ b/dma.c
+@@ -1128,6 +1128,11 @@ mt76_dma_rx_queue_init(struct mt76_dev *dev, enum mt76_rxq_id qid,
+ 		       int (*poll)(struct napi_struct *napi, int budget))
+ {
+ 	netif_napi_add(dev->napi_dev, &dev->napi[qid], poll);
++	/* Same as the usb/sdio rx workers: under CPU load a SCHED_OTHER napi
++	 * thread can be starved long enough for the rx ring to overflow.
++	 */
++	if (dev->napi[qid].thread)
++		sched_set_fifo_low(dev->napi[qid].thread);
+ 	mt76_dma_rx_fill_buf(dev, &dev->q_rx[qid], false);
+ 	napi_enable(&dev->napi[qid]);
+ }
